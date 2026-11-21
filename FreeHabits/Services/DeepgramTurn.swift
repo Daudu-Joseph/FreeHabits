@@ -24,7 +24,7 @@ struct DeepgramTurn {
                 interim = ""
             } else { interim = text }
             return Update(text: [finalized, interim].filter { !$0.isEmpty }.joined(separator: " "),
-                          complete: event.speech_final == true && event.is_final == true && !finalized.isEmpty)
+                          complete: (event.speech_final == true || event.from_finalize == true) && event.is_final == true && !finalized.isEmpty)
         }
         return nil
     }
@@ -42,6 +42,7 @@ struct DeepgramTurn {
         let type: String
         let is_final: Bool?
         let speech_final: Bool?
+        let from_finalize: Bool?
         let channel: Channel?
     }
 }

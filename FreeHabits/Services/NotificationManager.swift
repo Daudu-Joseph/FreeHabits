@@ -56,22 +56,28 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// iOS has a finite queue. Refill whenever the app opens or a notification action runs.
-    func refresh(habits: [Habit]) async {
+    func refresh(habits suppliedHabits: [Habit]) async {
         let generation = UUID()
         refreshGeneration = generation
+        // Read the current store when this refresh starts, not an older caller's snapshot.
+        let habits: [Habit]
+        if let container {
+            guard let current = try? container.mainContext.fetch(FetchDescriptor<Habit>()) else { return }
+            habits = current.filter { !$0.isDeleted }
+        } else { habits = suppliedHabits.filter { !$0.isDeleted } }
         var assigned = false
         for habit in habits where habit.reminderID == nil { habit.reminderID = UUID().uuidString; assigned = true }
         if assigned { try? habits.first?.modelContext?.save() }
         let center = UNUserNotificationCenter.current()
         let old = await center.pendingNotificationRequests()
         guard refreshGeneration == generation, !Task.isCancelled else { return }
-        center.removePendingNotificationRequests(withIdentifiers: old.map(\.identifier).filter {
-            $0.hasPrefix("habit_") || $0.hasPrefix("evening_")
-        })
+        // This notification center belongs only to FreeHabits. Also remove legacy identifier formats.
+        center.removePendingNotificationRequests(withIdentifiers: old.map(\.identifier))
         let delivered = await center.deliveredNotifications()
+        guard refreshGeneration == generation, !Task.isCancelled else { return }
         center.removeDeliveredNotifications(withIdentifiers: delivered.compactMap { note in
             guard let id = note.request.content.userInfo["habitID"] as? String,
-                  let stamp = note.request.content.userInfo["day"] as? Double else { return nil }
+                  let stamp = note.request.content.userInfo["day"] as? Double else { return note.request.identifier }
             guard let habit = habits.first(where: { $0.reminderID == id }),
                   eligible(habit, on: Date(timeIntervalSince1970: stamp)) else { return note.request.identifier }
             return nil
@@ -178,9 +184,19 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let info = notification.request.content.userInfo
+        if let id = info["habitID"] as? String {
+            guard let stamp = info["day"] as? Double,
+                  await shouldPresent(id: id, stamp: stamp) else { return [] }
+        }
         let title = notification.request.content.title
         await speakReminder(title)
         return [.banner, .list, .sound]
+    }
+    private func shouldPresent(id: String, stamp: Double) -> Bool {
+        guard let container, let habits = try? container.mainContext.fetch(FetchDescriptor<Habit>()),
+              let habit = habits.first(where: { $0.reminderID == id }) else { return false }
+        return eligible(habit, on: Date(timeIntervalSince1970: stamp)) && !isSnoozed(habit, on: .now)
     }
     private func speakReminder(_ title: String) {
         guard UserDefaults.standard.bool(forKey: "reminderSpeakForeground"),

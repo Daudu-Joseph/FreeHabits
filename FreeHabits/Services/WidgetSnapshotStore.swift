@@ -67,7 +67,7 @@ enum HabitWidgetShared {
         var retry: [HabitWidgetAction] = []
         for action in actions {
             guard let habit = habits.first(where: { $0.reminderID == action.habitID }) else {
-                retry.append(action)
+                // Deleted habits must never remain in the action retry queue.
                 continue
             }
             do {

@@ -4,6 +4,7 @@ import SwiftData
 struct FreeHabitsRootView: View {
     @Query private var allHabits: [Habit]
     @Query private var allRecords: [HabitCompletion]
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("eveningCheckInEnabled") private var eveningCheckInEnabled = true
     @AppStorage("reminderRepeatsEnabled") private var reminderRepeats = true
@@ -30,6 +31,7 @@ struct FreeHabitsRootView: View {
         }
         .tint(.purple)
         .task(id: reminderRevision) {
+            NotificationManager.shared.configure(container: modelContext.container)
             await NotificationManager.shared.refresh(habits: allHabits)
             await HabitWidgetShared.applyQueuedActions(habits: allHabits)
         }

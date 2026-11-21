@@ -115,6 +115,15 @@ final class DeepgramTranscriber {
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
     }
 
+    func finalize() {
+        guard let socket else { return }
+        let generation = generation
+        Task { [weak self] in
+            guard self?.generation == generation else { return }
+            try? await socket.send(.string("{\"type\":\"Finalize\"}"))
+        }
+    }
+
     /// Convert native Float32 microphone input to little-endian mono PCM16.
     nonisolated static func pcm(_ buffer: AVAudioPCMBuffer) -> Data? {
         guard let channels = buffer.floatChannelData else { return nil }

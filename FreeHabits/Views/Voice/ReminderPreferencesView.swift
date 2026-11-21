@@ -39,7 +39,7 @@ struct OverdueHabitsCard: View {
         let seconds = Calendar.current.dateComponents([.hour, .minute], from: Date())
         let time = Double((seconds.hour ?? 0) * 3600 + (seconds.minute ?? 0) * 60)
         return habits.filter { habit in
-            guard let due = habit.reminderTime, due <= time else { return false }
+            if let due = habit.reminderTime, due > time { return false }
             return NotificationManager.shared.eligible(habit, on: Date()) && !NotificationManager.shared.isSnoozed(habit, on: Date())
         }
     }
@@ -51,6 +51,10 @@ struct OverdueHabitsCard: View {
                     ForEach(overdue) { habit in
                         VStack(alignment: .leading, spacing: 8) {
                             Label(habit.name, systemImage: habit.icon).font(.subheadline.bold())
+                            if habit.reminderTime == nil {
+                                Text("No notification time set. Edit this habit to enable reminders.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             HStack {
                                 Button("Done") { perform("DONE", habit) }
                                 Button("Snooze") { perform("SNOOZE", habit) }

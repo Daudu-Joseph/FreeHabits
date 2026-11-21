@@ -274,10 +274,11 @@ final class AssistantSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDele
                     try? await Task.sleep(for: .milliseconds(200))
                     guard !Task.isCancelled, let self, self.captureID == captureID, self.listening else { return }
                     if !self.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       Date().timeIntervalSince(self.lastVoiceAt) >= 2,
-                       Date().timeIntervalSince(self.lastTranscriptAt) >= 1.2 {
-                        self.finishUtterance()
-                        return
+                       Date().timeIntervalSince(self.lastVoiceAt) >= 2.5,
+                       Date().timeIntervalSince(self.lastTranscriptAt) >= 1.5 {
+                        // Ask for final words; never submit an unfinished interim transcript.
+                        self.deepgram.finalize()
+                        self.lastTranscriptAt = Date()
                     }
                 }
             }

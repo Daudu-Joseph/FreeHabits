@@ -22,7 +22,10 @@ struct VoiceOrbView: View {
     @State private var requestGeneration = UUID()
     @State private var stopReason = "Not started"
 
-    private var activeHabits: [Habit] { habits.filter { !$0.isArchived } }
+    private var activeHabits: [Habit] { habits.filter { !$0.isArchived && !$0.isDeleted } }
+    private var habitRevision: String {
+        activeHabits.map { "\(VoiceAssistantService.habitID($0))|\($0.name)|\($0.frequencyData?.base64EncodedString() ?? "")|\($0.reminderTime ?? -1)|\($0.trackingKindRaw ?? "")|\($0.targetAmount ?? 0)|\($0.checklistItemsData?.base64EncodedString() ?? "")" }.sorted().joined(separator: ";")
+    }
     private var thoughtPalette: ThoughtOrb.Palette {
         if speech.listening { return .searching }
         if speech.speaking { return .writing }
@@ -91,7 +94,7 @@ struct VoiceOrbView: View {
                     }
 
                     Text(reply).font(.title3.weight(.medium)).multilineTextAlignment(.center)
-                    Text("Voice 26 · \(UserDefaults.standard.string(forKey: "assistantTranscriber") ?? "Deepgram") · \(conversationActive ? "Session active" : stopReason)")
+                    Text("Voice 27 · \(UserDefaults.standard.string(forKey: "assistantTranscriber") ?? "Deepgram") · \(conversationActive ? "Session active" : stopReason)")
                         .font(.caption).foregroundStyle(.secondary)
                     if conversationActive {
                         Button("End conversation", systemImage: "stop.circle", action: stopSession)
@@ -172,13 +175,20 @@ struct VoiceOrbView: View {
                 }.padding(24)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("Voice · 26")
+            .navigationTitle("Voice · 27")
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
                 Button("Voice settings", systemImage: "slider.horizontal.3") { showSettings = true }
                     .labelStyle(.iconOnly)
             } }
             .sheet(isPresented: $showSettings) { AssistantSettingsView() }
             .onChange(of: showSettings) { _, showing in if showing { stopReason = "Settings opened"; stopSession() } }
+            .onChange(of: habitRevision) { _, _ in
+                stopReason = "Habit list updated"
+                stopSession()
+                history = []; pending = []; reminderProposal = nil
+                speech.transcript = ""
+                reply = "Your habit list is up to date. Tell me what you'd like to check."
+            }
             .onAppear {
                 speech.onCompletedUtterance = {
                     guard conversationActive, speech.error == nil else { return }
@@ -245,6 +255,14 @@ struct VoiceOrbView: View {
             return
         }
         conversationActive = true
+        error = nil
+        if let answer = VoiceAssistantService.localAnswer(text, habits: activeHabits) {
+            speech.stop(); speech.silence()
+            reply = answer.reply
+            speech.transcript = ""
+            speech.say(reply)
+            return
+        }
         if let command = ReminderVoiceCommand.parse(text, habits: activeHabits) {
             speech.stop(); speech.silence()
             reminderProposal = command
@@ -266,6 +284,9 @@ struct VoiceOrbView: View {
                 let answer = try await VoiceAssistantService.answer(text, habits: snapshot, model: model, history: history)
                 try Task.checkCancellation()
                 guard requestGeneration == generation, conversationActive else { return }
+                guard snapshot.map({ VoiceAssistantService.habitID($0) }) == activeHabits.map({ VoiceAssistantService.habitID($0) }) else {
+                    throw AssistantError.message("Your habits changed during that request. Please ask again.")
+                }
                 pending = try VoiceAssistantService.prepare(answer.logs, habits: snapshot)
                 reply = answer.reply
                 if !pending.isEmpty { reply += " Tap Save logs to confirm." }

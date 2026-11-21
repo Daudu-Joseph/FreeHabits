@@ -38,6 +38,10 @@ let gapEnd = try gap.consume(Data("{\"type\":\"UtteranceEnd\",\"channel\":[0,1],
 precondition(gapEnd.text == "Gym is done" && gapEnd.complete)
 let speechStarted = try gap.consume(Data("{\"type\":\"SpeechStarted\",\"channel\":[0,1],\"timestamp\":0.5}".utf8))
 precondition(speechStarted == nil)
+var forced = DeepgramTurn()
+_ = try forced.consume(result("What do I need to", final: false))
+let finalizedQuestion = try forced.consume(Data("{\"type\":\"Results\",\"is_final\":true,\"from_finalize\":true,\"channel\":{\"alternatives\":[{\"transcript\":\"What do I need to do today?\"}]}}".utf8))!
+precondition(finalizedQuestion.complete && finalizedQuestion.text == "What do I need to do today?")
 do {
     _ = try gap.consume(event("Error"))
     fatalError("Provider error must never submit a turn")

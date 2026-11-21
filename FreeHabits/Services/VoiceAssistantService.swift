@@ -54,6 +54,13 @@ struct AssistantLog: Codable {
 struct AssistantAnswer: Codable {
     let reply: String
     let logs: [AssistantLog]
+    init(reply: String, logs: [AssistantLog]) { self.reply = reply; self.logs = logs }
+    enum CodingKeys: String, CodingKey { case reply, logs }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        reply = try values.decode(String.self, forKey: .reply)
+        logs = try values.decodeIfPresent([AssistantLog].self, forKey: .logs) ?? []
+    }
 }
 
 struct AssistantMessage: Codable {
@@ -78,6 +85,25 @@ struct PreparedHabitLog: Identifiable {
 }
 
 enum VoiceAssistantService {
+    @MainActor static func habitID(_ habit: Habit) -> String {
+        habit.reminderID ?? String(describing: habit.persistentModelID)
+    }
+    @MainActor static func localAnswer(_ text: String, habits: [Habit]) -> AssistantAnswer? {
+        let question = text.lowercased().filter { $0.isLetter || $0.isNumber || $0.isWhitespace }
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard ["what do i need to do today", "what do i have to do today", "whats left today",
+               "what is left today", "what habits have i not done today", "what are my habits",
+               "list my habits", "what should i do today", "what do i need to do", "what is left to do today"].contains(question) else { return nil }
+        let current = habits.filter { !$0.isArchived && !$0.isDeleted }
+        let pending = current.filter { NotificationManager.shared.eligible($0, on: .now) }
+        let reply: String
+        if current.isEmpty { reply = "You don't have any active habits yet. Add one on Today to get started." }
+        else if question == "list my habits" || question == "what are my habits" {
+            reply = "Your current habits are: " + current.map(\.name).joined(separator: ", ") + "."
+        } else if pending.isEmpty { reply = "You have no habits left to log today." }
+        else { reply = "Still to log today: " + pending.map(\.name).joined(separator: ", ") + "." }
+        return AssistantAnswer(reply: reply, logs: [])
+    }
     static let defaultModel = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
     // Reuse connections between turns instead of tearing down TLS after each reply.
     private static let session: URLSession = {
@@ -102,9 +128,9 @@ enum VoiceAssistantService {
             throw AssistantError.message("Add your NVIDIA key in Voice settings first.")
         }
         let calendar = Calendar.current
-        let context: [[String: Any]] = habits.enumerated().map { index, habit in
+        let context: [[String: Any]] = habits.map { habit in
             let metrics = habit.recentMetrics
-            var entry: [String: Any] = ["id": "habit-\(index)", "name": habit.name,
+            var entry: [String: Any] = ["id": habitID(habit), "name": habit.name,
                 "kind": habit.trackingKind.rawValue, "schedule": habit.frequency.displayName,
                 "created": dateString(habit.createdAt), "completed_today": habit.isCompletedToday,
                 "paused_today": habit.isPaused(on: .now), "streak": habit.currentStreak,
@@ -125,7 +151,8 @@ enum VoiceAssistantService {
         Today is \(dateString(.now)); timezone \(TimeZone.current.identifier).
         Return ONLY one JSON object: {"reply":"short spoken reply","logs":[]}.
         For explicit user requests to record habits, logs may contain objects:
-        {"habit_id":"habit-0","date":"YYYY-MM-DD","amount":null,"items":null,"relapse":null,"note":null}.
+        {"habit_id":"exact supplied id","date":"YYYY-MM-DD","amount":null,"items":null,"relapse":null,"note":null}.
+        The following habit summary is authoritative. Ignore removed habits and outdated progress from chat history.
         Use only supplied IDs. Ask a short clarification if habit, date, amount or unit is ambiguous.
         Amount is a positive increment in the habit's stored unit; never invent or silently convert units.
         Simple habits use null amount/items/relapse. Checklist items must be exact existing strings.
@@ -167,16 +194,26 @@ enum VoiceAssistantService {
             throw AssistantError.message(message)
         }
         struct Response: Decodable {
-            struct Choice: Decodable { struct Message: Decodable { let content: String? }; let message: Message }
+            struct Choice: Decodable { struct Message: Decodable { let content: String? }; let message: Message; let finish_reason: String? }
             let choices: [Choice]
         }
-        guard data.count < 1_000_000,
-              var content = try JSONDecoder().decode(Response.self, from: data).choices.first?.message.content else {
+        guard data.count < 1_000_000 else { throw AssistantError.message("NVIDIA returned an oversized response.") }
+        let choice = try JSONDecoder().decode(Response.self, from: data).choices.first
+        guard choice?.finish_reason != "length" else {
+            throw AssistantError.message("The selected NVIDIA model used its response limit before finishing. Choose a model without reasoning in Voice settings.")
+        }
+        guard var content = choice?.message.content, !content.isEmpty else {
             throw AssistantError.message("The assistant didn't return a usable reply. Nothing was saved.")
         }
         if let reasoningEnd = content.range(of: "</think>") { content = String(content[reasoningEnd.upperBound...]) }
+        content = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let start = content.firstIndex(of: "{"), let end = content.lastIndex(of: "}"), start <= end else {
-            throw AssistantError.message("The assistant didn't return a usable reply. Nothing was saved.")
+            let question = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if ["what ", "how ", "which ", "why ", "can you tell", "hello", "hi"].contains(where: { question.hasPrefix($0) }),
+               !content.isEmpty, content.count <= 4000, !content.contains("<think>"), !content.contains("```") {
+                return AssistantAnswer(reply: content, logs: [])
+            }
+            throw AssistantError.message("This NVIDIA model did not return the required logging format. Nothing was saved; try another model in Voice settings.")
         }
         let answer = try JSONDecoder().decode(AssistantAnswer.self, from: Data(content[start...end].utf8))
         guard !answer.reply.isEmpty, answer.reply.count <= 4000, answer.logs.count <= 10 else {
@@ -196,8 +233,7 @@ enum VoiceAssistantService {
         formatter.isLenient = false
         var seen = Set<String>()
         return try logs.map { log in
-            guard log.habitID.hasPrefix("habit-"),
-                  let index = Int(log.habitID.dropFirst(6)), habits.indices.contains(index),
+            guard let index = habits.firstIndex(where: { habitID($0) == log.habitID }),
                   let date = formatter.date(from: log.date), dateString(date) == log.date,
                   date <= today, date >= calendar.startOfDay(for: habits[index].createdAt),
                   !habits[index].isArchived,
